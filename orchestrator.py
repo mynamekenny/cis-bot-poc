@@ -1,11 +1,12 @@
 from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
 from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
-from db import init_db, upsert_file, fetch_next_batch, mark_done, mark_failed, store_facts
+from dbPG import init_db, upsert_file, fetch_next_batch, mark_done, mark_failed, store_facts
 from tree_sitter_languages import get_parser
 import re
 from os import getenv
 from dotenv import load_dotenv
 import requests
+import uuid
 
 load_dotenv()
 github_mcp_params = StreamableHTTPConnectionParams(
@@ -97,27 +98,43 @@ def parse_csharp_ast(
                 facts["imports"].add(name_node.text.decode())
 
         # Types (class, interface, struct, enum)
-        if node.type in ["class_declaration", "interface_declaration",
-                         "struct_declaration", "enum_declaration"]:
+        if node.type in (
+            "class_declaration",
+            "interface_declaration",
+            "struct_declaration",
+            "enum_declaration",
+        ):
             type_name_node = node.child_by_field_name("name")
-            type_name = type_name_node.text.decode() if type_name_node else None
+            type_name = type_name_node.text.decode("utf-8") if type_name_node else None
 
             base_types = []
+
+            for child in node.children:
+                if child.type == "base_list":
+                    for base in child.children:
+                        if base.type in (
+                            "identifier",
+                            "qualified_name",
+                            "generic_name",
+                        ):
+                            base_types.append(base.text.decode("utf-8"))
+
+            extends = None
             implements = []
 
-            # Base types / inheritance
-            base_list_node = node.child_by_field_name("base_list")
-            if base_list_node:
-                for child in base_list_node.children:
-                    if child.type == "identifier":
-                        base_types.append(child.text.decode())
-                    elif child.type == "qualified_name":
-                        base_types.append(child.text.decode())
-            
+            if node.type == "class_declaration":
+                if base_types:
+                    extends = base_types[0]
+                    implements = base_types[1:]
+            elif node.type == "interface_declaration":
+                implements = base_types
+
             facts["types"].append({
                 "type_name": type_name,
                 "type_kind": node.type.replace("_declaration", ""),
-                "base_types": base_types
+                "base_types": base_types,
+                "extends": extends,
+                "implements": implements,
             })
 
         # Methods
@@ -129,15 +146,22 @@ def parse_csharp_ast(
             return_type = return_type_node.text.decode() if return_type_node else None
 
             params = []
-            param_list_node = node.child_by_field_name("parameter_list")
-            if param_list_node:
-                for param_node in param_list_node.children:
-                    if param_node.type == "parameter":
+
+            for child in node.children:
+                if child.type == "parameter_list":
+                    for param_node in child.children:
+                        if param_node.type != "parameter":
+                            continue
+
                         param_type_node = param_node.child_by_field_name("type")
                         param_name_node = param_node.child_by_field_name("name")
+
+                        if not param_type_node or not param_name_node:
+                            continue
+
                         params.append({
-                            "type": param_type_node.text.decode() if param_type_node else None,
-                            "name": param_name_node.text.decode() if param_name_node else None
+                            "type": param_type_node.text.decode("utf-8"),
+                            "name": param_name_node.text.decode("utf-8"),
                         })
 
             # Optional: detect async
@@ -203,8 +227,11 @@ def parse_file(owner: str, repo: str, path: str, commit_sha: str, ref: str = "ma
     return parse_csharp_ast(repo, commit_sha, path, content)
 
 def main():
-    owner = "halilozel1903"
-    repo = "CSharpExamples"
+    # owner = "halilozel1903"
+    # repo = "CSharpExamples"
+
+    owner = "dotnetcore"
+    repo = "CAP"
 
     init_db()
 
@@ -230,7 +257,7 @@ def main():
                 print(f"\n=== Parsed file: {path} ===")
                 print(json.dumps(parsed, indent=2))
                 # TODO: store facts in PostgreSQL
-                store_facts(parsed)
+                store_facts(parsed, owner)
                 # TODO: store embeddings in Qdrant
                 mark_done(file_id)
             except Exception as e:
