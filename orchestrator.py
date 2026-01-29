@@ -49,9 +49,8 @@ def get_repo_tree(owner: str, repo: str, ref: str = "main"):
 
     return files
 
-parser = get_parser("c_sharp")
-
 def parse_csharp_ast(
+    owner: str,
     repo: str,
     commit_sha: str,
     path: str,
@@ -63,12 +62,14 @@ def parse_csharp_ast(
     
     Returns a dictionary suitable for storing in Postgres.
     """
-
+    
+    parser = get_parser("c_sharp")
     tree = parser.parse(bytes(content, "utf-8"))
     root = tree.root_node
 
     # Top-level file info
     facts = {
+        "owner": owner,
         "repo": repo,
         "commit_sha": commit_sha,
         "file_path": path,
@@ -224,7 +225,7 @@ def parse_file(owner: str, repo: str, path: str, commit_sha: str, ref: str = "ma
     content = decode_file(response["content"], response.get("encoding", "utf-8"))
 
     # Parse AST
-    return parse_csharp_ast(repo, commit_sha, path, content)
+    return parse_csharp_ast(owner, repo, commit_sha, path, content)
 
 def main():
     # owner = "halilozel1903"
@@ -257,7 +258,7 @@ def main():
                 print(f"\n=== Parsed file: {path} ===")
                 print(json.dumps(parsed, indent=2))
                 # TODO: store facts in PostgreSQL
-                store_facts(parsed, owner)
+                store_facts(parsed)
                 # TODO: store embeddings in Qdrant
                 mark_done(file_id)
             except Exception as e:
